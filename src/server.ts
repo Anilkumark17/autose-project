@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import { z } from "zod";
+import { registerBootstrapRoutes } from "./bootstrap/routes.js";
 import { LlmTier } from "./contracts/types.js";
 import { buildFacts } from "./facts/build-facts.js";
 import { LlmGateway } from "./llm/gateway.js";
@@ -52,6 +53,8 @@ const llm = new LlmGateway({ root: process.cwd(), queue });
 handlers.llm = llm.handler;
 
 void queue.start();
+
+registerBootstrapRoutes(app, llm);
 
 app.post("/llm/ping", async (req, res) => {
   const parsed = PingBody.safeParse(req.body ?? {});

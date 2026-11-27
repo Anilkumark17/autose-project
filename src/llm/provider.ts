@@ -20,7 +20,44 @@ export interface CallChatInput {
 export interface CallChatResult {
   text: string;
   usage: { prompt: number; completion: number };
-  headers: { remainingTokens?: string; resetTokens?: string };
+  headers: RateLimitHeaders;
+}
+
+export interface RateLimitHeaders {
+  remainingTokens?: string;
+  remainingRequests?: string;
+  resetTokens?: string;
+}
+
+/** Attached to errors thrown after fetch was attempted. */
+export interface ProviderErrorDetails {
+  usage: CallChatResult["usage"];
+  /** Absent when no response arrived. */
+  headers?: RateLimitHeaders;
+}
+
+export type ProviderError = (RetryableError | FatalError) & { provider?: ProviderErrorDetails };
+
+function readUsage(body: string): CallChatResult["usage"] {
+  try {
+    const usage = JSON.parse(body)?.usage;
+    return { prompt: usage?.prompt_tokens ?? 0, completion: usage?.completion_tokens ?? 0 };
+  } catch {
+    return { prompt: 0, completion: 0 };
+  }
+}
+
+function readRateLimit(headers: Headers): RateLimitHeaders {
+  return {
+    remainingTokens: headers.get("x-ratelimit-remaining-tokens") ?? undefined,
+    remainingRequests: headers.get("x-ratelimit-remaining-requests") ?? undefined,
+    resetTokens: headers.get("x-ratelimit-reset-tokens") ?? undefined,
+  };
+}
+
+function withDetails(error: ProviderError, provider: ProviderErrorDetails): ProviderError {
+  error.provider = provider;
+  return error;
 }
 
 const UNIT_MS: Record<string, number> = { h: 3_600_000, m: 60_000, s: 1000, ms: 1 };
@@ -80,40 +117,38 @@ export async function callChat(
     body = await response.text();
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    throw new RetryableError(redact(`LLM request failed: ${reason}`, apiKey));
+    throw withDetails(new RetryableError(redact(`LLM request failed: ${reason}`, apiKey)), {
+      usage: { prompt: 0, completion: 0 },
+    });
   }
 
   const { status } = response;
+  const details = { usage: readUsage(body), headers: readRateLimit(response.headers) };
   if (status === 429) {
-    throw new RetryableError("LLM rate limited (429)", retryAfterMs(response.headers));
+    throw withDetails(
+      new RetryableError("LLM rate limited (429)", retryAfterMs(response.headers)),
+      details
+    );
   }
   if (status >= 500 || status === 408) {
-    throw new RetryableError(`LLM server error (${status})`);
+    throw withDetails(new RetryableError(`LLM server error (${status})`), details);
   }
   if (!response.ok) {
     // Redact before truncating so a key cut in half cannot slip through.
-    throw new FatalError(`LLM request rejected (${status}): ${redact(body, apiKey).slice(0, 300)}`);
+    const excerpt = redact(body, apiKey).slice(0, 300);
+    throw withDetails(new FatalError(`LLM request rejected (${status}): ${excerpt}`), details);
   }
 
-  let data: {
-    choices?: Array<{ message?: { content?: string | null } }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-  };
+  let data: { choices?: Array<{ message?: { content?: string | null } }> };
   try {
     data = JSON.parse(body);
   } catch {
-    throw new RetryableError("LLM returned a non-JSON response body");
+    throw withDetails(new RetryableError("LLM returned a non-JSON response body"), details);
   }
 
   return {
     text: data?.choices?.[0]?.message?.content ?? "",
-    usage: {
-      prompt: data?.usage?.prompt_tokens ?? 0,
-      completion: data?.usage?.completion_tokens ?? 0,
-    },
-    headers: {
-      remainingTokens: response.headers.get("x-ratelimit-remaining-tokens") ?? undefined,
-      resetTokens: response.headers.get("x-ratelimit-reset-tokens") ?? undefined,
-    },
+    usage: details.usage,
+    headers: details.headers,
   };
 }

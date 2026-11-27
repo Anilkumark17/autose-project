@@ -4,11 +4,84 @@ Local Express service for architecture analysis demos. Runs on `http://127.0.0.1
 
 ```bash
 pnpm install
+cp .env.example .env   # then set GROQ_API_KEY
 pnpm dev          # API + job queue
-pnpm test         # vitest (queue + facts + fixtures)
+pnpm test         # vitest (queue + llm + facts + bootstrap + fixtures)
 pnpm test:shop-api
 pnpm bench:scan bench/cal.com   # local perf bench (optional)
 ```
+
+If `pnpm` is not on your PATH, use `npx -y pnpm@10.30.3 <command>`. If port 4317 is taken, set `GK_PORT`. Check `GET /health` against the port you expect: the "listening" line alone does not prove this server owns it.
+
+## LLM gateway (`src/llm/`)
+
+`LlmGateway.ask` sends JSON-only requests through the job queue and validates the reply with a Zod schema, with one repair attempt.
+
+| Variable | Default |
+|----------|---------|
+| `GROQ_API_KEY` | none (LLM calls are disabled without it) |
+| `GK_LLM_URL` | `https://api.groq.com/openai/v1` |
+| `GK_LLM_MODEL_SMALL` | `openai/gpt-oss-20b` |
+| `GK_LLM_MODEL_DEEP` | `openai/gpt-oss-120b` |
+
+- **Cache:** answers are stored by input hash in `.gatekeeper/cache/llm/`, so an identical request costs nothing.
+- **Log:** `.gatekeeper/llm-calls.jsonl` has one line per provider call and per cache hit. The `outcome` is `ok`, `cached`, `retry`, `fatal` or `schema`. Prompts and the API key are not logged.
+- **Rate limits:** the queue's tier buckets are synced from the provider's rate-limit headers.
+- **Restarts:** prompts are held in memory only. Unfinished `llm` jobs are dropped as `orphaned after restart`; call again.
+- **Check:** `POST /llm/ping` with `{"tier":"small"}` or `{"tier":"deep"}`.
+
+## Architecture bootstrap (`src/bootstrap/`)
+
+Turns a repository into a map of at most 15 subsystems.
+
+1. **Facts:** scan the repository.
+2. **Cards:** the small model writes a purpose and role for each file, 10 files per request. A card is reused while the file's hash is unchanged.
+3. **Candidates:** files are grouped without a model. Priority: feature folder, then `app.use` route mount, then shared basename, then cross-cutting folder. Root files and entry points (`app`, `server`, `main`, `index`) go to `shared`. Other leftovers are grouped by their top two folders. Groups over 400 files are split by folder.
+4. **Naming and merging:** the deep model names each candidate, then merges the candidates into subsystems. Every file ends up in exactly one.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `POST /bootstrap/plan` `{ "repoRoot": "..." }` | Start a run in the background (409 if one is running) |
+| `GET /bootstrap/status` | Phase, progress and stats |
+| `GET /bootstrap/subsystems` | Content of `subsystems.json` (`?repoRoot=` reads an earlier result) |
+
+A bootstrap run sends file paths, import/route/export names and the first 60 lines (up to 1,500 characters) of each file to the LLM provider. Do not run it on code you may not share with that provider.
+
+`allowedDeps` records the dependencies the code has **now**, including mistakes such as the planted cycle in shop-api. It is not an approved rule set: every subsystem starts with `confirmed: false`.
+
+### Live run on shop-api (2026-11-27)
+
+| Run | Files | Cards cached | Subsystems | LLM calls | Tokens | Time |
+|-----|-------|--------------|------------|-----------|--------|------|
+| First | 29 | 0 | 6 | 10 | 15,690 | 71 s |
+| Second | 29 | 29 | 6 | 0 | 0 | 0.17 s |
+
+## Where the architecture is stored
+
+The Markdown files are the product: people and the model read them. The JSON is GateKeeper's working cache for code.
+
+> **Status:** only the JSON exists today. Writing the Markdown files, and reading edits back, is planned for step 5b and is **not implemented yet**.
+
+| Why JSON is needed too | |
+|---|---|
+| Find a file's subsystem on every commit | One lookup in `fileToSubsystem`; parsing a Markdown table would be fragile |
+| Large repositories | Thousands of file entries are unreadable in a document |
+| Unchanged files skip the model | Content hashes live in the JSON |
+| Exactly one subsystem per file | A simple check on the JSON |
+
+| What | Source of truth (from 5b) | Copy |
+|---|---|---|
+| Subsystem names, purpose, globs, allowed dependencies | `ARCHITECTURE.md` and `systems/<name>/README.md` | `.gatekeeper/subsystems.json` |
+| NFRs, decisions, backlog | Markdown only | none |
+| File cards, file-to-subsystem map, content hashes | `.gatekeeper/*.json` | Markdown shows only a short component list per subsystem |
+
+The planned rule from 5b:
+
+1. GateKeeper writes the Markdown files from the JSON once.
+2. After that, the Markdown files win. If you rename a subsystem, change a glob or edit allowed dependencies there, the next run reads the Markdown back and rebuilds the JSON to match.
+3. The JSON can be deleted and rebuilt from the code and the Markdown. `.gatekeeper/` is gitignored; the Markdown files are committed with your code.
+
+Until 5b exists, hand edits to `subsystems.json` are overwritten by the next run. If you delete `.gatekeeper/` now, names are rebuilt by the model and can differ unless the LLM cache (in the server's own `.gatekeeper/`) still holds the earlier answers.
 
 ## Facts scanner (`src/facts/`)
 
@@ -86,13 +159,17 @@ pnpm test:shop-api
 | meets fixture shape checks | 29 files, 7 planted, payment.service ≥ 400 lines |
 | GK-PLANTED markers | Oracle line numbers match source comments |
 
-Full suite (`pnpm test`): **23 passed** (11 queue + 9 facts + 3 shop-api oracle).
+Full suite (`pnpm test`): **59 passed** in 6 test files.
 
 Re-run after any change under `fixtures/shop-api/` or `make-expected.cjs`.
 
 ## Job queue (GateKeeper runtime)
 
-Implemented under `src/queue/` — see `test/queue/queue.test.ts`. HTTP: `GET /queue`, `POST /queue/demo`, `GET /events` (SSE).
+Implemented under `src/queue/` — see `test/queue/queue.test.ts`. HTTP: `GET /queue`, `GET /queue/dead`, `POST /queue/retry/:id`, `POST /queue/demo`, `GET /events` (SSE).
+
+- **Replay:** each job kind is `run` (default) or `drop` after a restart. `llm` is `drop`.
+- **Priority:** enqueuing a queued job's key again with a higher priority promotes it.
+- **Rate limits:** `syncTier` overwrites a tier's bucket levels with the provider's counts.
 
 ## Bench target (optional, local)
 

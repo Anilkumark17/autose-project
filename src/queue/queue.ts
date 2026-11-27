@@ -13,6 +13,8 @@ import {
   type Job,
   type JobPriority,
   type JobTier,
+  type ReplayPolicy,
+  type TierSync,
 } from "./types.js";
 
 const LANE: Record<JobPriority, number> = {
@@ -23,6 +25,13 @@ const LANE: Record<JobPriority, number> = {
 
 const HANDLER_TIMEOUT_MS = 90_000;
 const NO_TIER_MAX_IN_FLIGHT = 4;
+const ORPHANED_ERROR = "orphaned after restart";
+
+/** Bucket sync counts at reservation time. */
+interface SyncMark {
+  tokens: number;
+  requests: number;
+}
 
 export interface TierLimits {
   tpm: number;
@@ -38,6 +47,8 @@ export interface JobQueueOptions {
   agingMs?: number;
   maxAttempts?: number;
   clock?: Clock;
+  /** Per handler kind; kinds not listed default to "run". */
+  replay?: Record<string, ReplayPolicy>;
 }
 
 export interface QueueStats {
@@ -76,7 +87,16 @@ export class JobQueue extends EventEmitter {
   private readonly breakers: Record<JobTier, CircuitBreaker>;
   private readonly tierInFlight: Record<JobTier, number> = { small: 0, deep: 0 };
   private noTierInFlight = 0;
-  private running = new Map<string, { controller: AbortController; reservedTokens: number; tier?: JobTier }>();
+  private readonly replayPolicies: Map<string, ReplayPolicy>;
+  private readonly syncCounts: Record<JobTier, SyncMark> = {
+    small: { tokens: 0, requests: 0 },
+    deep: { tokens: 0, requests: 0 },
+  };
+  private readonly pendingWrites = new Set<Promise<void>>();
+  private running = new Map<
+    string,
+    { controller: AbortController; reservedTokens: number; tier?: JobTier; mark: SyncMark }
+  >();
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private started = false;
   private draining = false;
@@ -84,6 +104,7 @@ export class JobQueue extends EventEmitter {
   constructor(options: JobQueueOptions) {
     super();
     this.handlers = options.handlers;
+    this.replayPolicies = new Map(Object.entries(options.replay ?? {}));
     this.limits = options.limits;
     this.maxDepth = options.maxDepth ?? 20_000;
     this.agingMs = options.agingMs ?? 60_000;
@@ -124,6 +145,25 @@ export class JobQueue extends EventEmitter {
     return this.clock();
   }
 
+  /** Call before start(): the policy is applied while the journal is replayed. */
+  setReplayPolicy(kind: string, policy: ReplayPolicy): void {
+    this.replayPolicies.set(kind, policy);
+  }
+
+  /** Aligns a tier's buckets with the rate limit state reported by the provider. */
+  syncTier(tier: JobTier, { remainingTokens, remainingRequests, resetMs }: TierSync): void {
+    const resetAt = resetMs === undefined ? undefined : this.now() + resetMs;
+    if (remainingTokens !== undefined) {
+      this.tokenBuckets[tier].setRemaining(remainingTokens, resetAt);
+      this.syncCounts[tier].tokens += 1;
+    }
+    if (remainingRequests !== undefined) {
+      this.requestBuckets[tier].setRemaining(remainingRequests, resetAt);
+      this.syncCounts[tier].requests += 1;
+    }
+    this.scheduleDispatch();
+  }
+
   private effectiveLane(job: Job): number {
     const wait = this.now() - job.enqueuedAt;
     const bump = wait >= this.agingMs ? 1 : 0;
@@ -155,7 +195,13 @@ export class JobQueue extends EventEmitter {
   }
 
   private async persist(job: Job): Promise<void> {
-    await this.journal.append(job, this.now());
+    const write = this.journal.append(job, this.now());
+    this.pendingWrites.add(write);
+    try {
+      await write;
+    } finally {
+      this.pendingWrites.delete(write);
+    }
   }
 
   private indexJob(job: Job): void {
@@ -183,6 +229,12 @@ export class JobQueue extends EventEmitter {
     if (existingId) {
       const existing = this.jobs.get(existingId);
       if (existing && (existing.status === "queued" || existing.status === "running")) {
+        if (existing.status === "queued" && LANE[input.priority] > LANE[existing.priority]) {
+          // enqueuedAt is unchanged, so the job keeps its age within the new lane.
+          existing.priority = input.priority;
+          await this.persist(existing);
+          this.scheduleDispatch();
+        }
         return existing.id;
       }
     }
@@ -265,10 +317,15 @@ export class JobQueue extends EventEmitter {
     return true;
   }
 
-  private releaseTier(tier: JobTier, estTokens: number): void {
+  /** A bucket synced since the reservation already holds the provider's count: no refund. */
+  private releaseTier(tier: JobTier, estTokens: number, mark: SyncMark): void {
     this.tierInFlight[tier] = Math.max(0, this.tierInFlight[tier] - 1);
-    this.tokenBuckets[tier].refund(estTokens);
-    this.requestBuckets[tier].refund(1);
+    if (this.syncCounts[tier].tokens === mark.tokens) {
+      this.tokenBuckets[tier].refund(estTokens);
+    }
+    if (this.syncCounts[tier].requests === mark.requests) {
+      this.requestBuckets[tier].refund(1);
+    }
   }
 
   private nextRunnableJob(): Job | null {
@@ -373,6 +430,8 @@ export class JobQueue extends EventEmitter {
 
   private async runJob(job: Job): Promise<void> {
     const handler = this.handlers[job.kind];
+    // Taken before the first await, so it matches the counts at reservation.
+    const mark: SyncMark = job.tier ? { ...this.syncCounts[job.tier] } : { tokens: 0, requests: 0 };
     if (!handler) {
       job.status = "failed";
       job.error = `No handler for kind ${job.kind}`;
@@ -380,7 +439,7 @@ export class JobQueue extends EventEmitter {
       this.indexJob(job);
       await this.persist(job);
       if (job.tier) {
-        this.releaseTier(job.tier, job.estTokens);
+        this.releaseTier(job.tier, job.estTokens, mark);
         this.breakers[job.tier].recordFailure();
       } else {
         this.noTierInFlight = Math.max(0, this.noTierInFlight - 1);
@@ -397,7 +456,12 @@ export class JobQueue extends EventEmitter {
     this.emitJob("started", job);
 
     const controller = new AbortController();
-    this.running.set(job.id, { controller, reservedTokens: job.estTokens, tier: job.tier });
+    this.running.set(job.id, {
+      controller,
+      reservedTokens: job.estTokens,
+      tier: job.tier,
+      mark,
+    });
 
     const timeout = setTimeout(() => controller.abort(), HANDLER_TIMEOUT_MS);
 
@@ -416,12 +480,14 @@ export class JobQueue extends EventEmitter {
       await this.persist(job);
       if (job.tier) {
         const delta = job.estTokens - reportedTokens;
-        if (delta > 0) {
-          this.tokenBuckets[job.tier].refund(delta);
-        } else if (delta < 0) {
-          this.tokenBuckets[job.tier].tryTake(-delta);
+        if (this.syncCounts[job.tier].tokens === mark.tokens) {
+          if (delta > 0) {
+            this.tokenBuckets[job.tier].refund(delta);
+          } else if (delta < 0) {
+            this.tokenBuckets[job.tier].tryTake(-delta);
+          }
         }
-        this.releaseTier(job.tier, 0);
+        this.releaseTier(job.tier, 0, mark);
         this.breakers[job.tier].recordSuccess();
       } else {
         this.noTierInFlight = Math.max(0, this.noTierInFlight - 1);
@@ -431,7 +497,7 @@ export class JobQueue extends EventEmitter {
     } catch (err) {
       clearTimeout(timeout);
       if (job.tier) {
-        this.releaseTier(job.tier, job.estTokens);
+        this.releaseTier(job.tier, job.estTokens, mark);
       } else {
         this.noTierInFlight = Math.max(0, this.noTierInFlight - 1);
       }
@@ -506,9 +572,24 @@ export class JobQueue extends EventEmitter {
       return;
     }
     const replayed = await this.journal.replayAsync();
+    const orphans: Job[] = [];
     for (const job of replayed.values()) {
+      // A job this process already holds is live, not left over from a restart.
+      if (this.jobs.has(job.id)) {
+        continue;
+      }
+      if (job.status === "queued" && this.replayPolicies.get(job.kind) === "drop") {
+        job.status = "dead";
+        job.error = ORPHANED_ERROR;
+        job.finishedAt = this.now();
+        orphans.push(job);
+      }
       this.jobs.set(job.id, job);
       this.indexJob(job);
+    }
+    for (const job of orphans) {
+      await this.persist(job);
+      this.emitJob("dead", job);
     }
     this.started = true;
     this.scheduleDispatch(0);
@@ -528,12 +609,14 @@ export class JobQueue extends EventEmitter {
       this.indexJob(job);
       await this.persist(job);
       if (run.tier) {
-        this.releaseTier(run.tier, run.reservedTokens);
+        this.releaseTier(run.tier, run.reservedTokens, run.mark);
       } else {
         this.noTierInFlight = Math.max(0, this.noTierInFlight - 1);
       }
     }
     this.running.clear();
+    // Let writes already in progress finish before stop() resolves.
+    await Promise.allSettled([...this.pendingWrites]);
     this.started = false;
     this.draining = false;
   }
@@ -603,7 +686,8 @@ export class JobQueue extends EventEmitter {
 
   async retryJob(id: string): Promise<boolean> {
     const job = this.jobs.get(id);
-    if (!job || (job.status !== "dead" && job.status !== "failed")) {
+    const retryable = job?.status === "dead" || job?.status === "failed";
+    if (!job || !retryable || job.error === ORPHANED_ERROR) {
       return false;
     }
     job.status = "queued";

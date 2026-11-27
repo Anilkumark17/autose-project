@@ -25,6 +25,16 @@ export interface Job {
   result?: unknown;
 }
 
+/** What to do with an unfinished job found in the journal after a restart. */
+export type ReplayPolicy = "run" | "drop";
+
+export interface TierSync {
+  remainingTokens?: number;
+  remainingRequests?: number;
+  /** Time from now until the provider's limit resets. */
+  resetMs?: number;
+}
+
 export interface HandlerContext {
   signal: AbortSignal;
   reportUsage(tokens: number): void;

@@ -57,7 +57,9 @@ describe("JobQueue", () => {
       await q.stop();
     }
     queues.length = 0;
-    await Promise.all(roots.map((r) => fs.rm(r, { recursive: true, force: true })));
+    await Promise.all(
+      roots.map((r) => fs.rm(r, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+    );
     roots.length = 0;
   });
 
@@ -199,6 +201,179 @@ describe("JobQueue", () => {
     expect(queue.getJob(v1)?.error).toBe("superseded");
     await queue.start();
     await queue.stop();
+  });
+
+  it("drops replayed llm jobs without a breaker failure and replays echo jobs", async () => {
+    const root = await tempRoot();
+    roots.push(root);
+    const journal = new QueueJournal({ root });
+    const base = {
+      priority: "ask" as const,
+      tier: "small" as const,
+      estTokens: 0,
+      payload: {},
+      attempts: 0,
+      notBefore: 0,
+      enqueuedAt: 1,
+    };
+    // Five orphans would open the breaker if each counted as a failure.
+    for (let i = 0; i < 5; i += 1) {
+      const status = i % 2 === 0 ? ("queued" as const) : ("running" as const);
+      await journal.append({ ...base, id: `llm-${i}`, key: `l-${i}`, kind: "llm", status }, 1);
+    }
+    await journal.append({ ...base, id: "echo-1", key: "e", kind: "echo", status: "running" }, 1);
+
+    let llmCalls = 0;
+    const queue = new JobQueue({
+      root,
+      handlers: {
+        llm: async () => {
+          llmCalls += 1;
+          return true;
+        },
+        echo: async () => true,
+      },
+      limits: defaultLimits,
+      replay: { echo: "run", llm: "drop" },
+    });
+    queues.push(queue);
+    await queue.start();
+    await waitFor(() => queue.getJob("echo-1")?.status === "done");
+
+    expect(llmCalls).toBe(0);
+    for (let i = 0; i < 5; i += 1) {
+      expect(queue.getJob(`llm-${i}`)).toMatchObject({
+        status: "dead",
+        error: "orphaned after restart",
+      });
+    }
+    expect(queue.stats().tiers.small.breaker).toBe("closed");
+    await expect(queue.retryJob("llm-0")).resolves.toBe(false);
+    expect((await journal.replayAsync()).get("llm-1")?.status).toBe("dead");
+  });
+
+  it("does not drop jobs enqueued by this process before start", async () => {
+    const root = await tempRoot();
+    roots.push(root);
+    const queue = new JobQueue({
+      root,
+      handlers: { llm: async () => true },
+      limits: defaultLimits,
+      replay: { llm: "drop" },
+    });
+    queues.push(queue);
+    const id = await queue.enqueue({
+      kind: "llm",
+      priority: "ask",
+      key: "live",
+      estTokens: 0,
+      payload: {},
+    });
+    await queue.start();
+    await waitFor(() => queue.getJob(id)?.status === "done");
+  });
+
+  it("syncTier lowers the bucket and blocks the next job until reset", async () => {
+    const clock = makeClock();
+    let runs = 0;
+    const queue = await createQueue(
+      {
+        work: async () => {
+          runs += 1;
+          return true;
+        },
+      },
+      clock.now
+    );
+
+    queue.syncTier("small", { remainingTokens: 10, remainingRequests: 3, resetMs: 5000 });
+    expect(queue.stats().tiers.small).toMatchObject({ tokenBucket: 10, requestBucket: 3 });
+    const id = await queue.enqueue({
+      kind: "work",
+      priority: "ask",
+      tier: "small",
+      key: "blocked",
+      estTokens: 100,
+      payload: {},
+    });
+    clock.advance(4999);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(runs).toBe(0);
+
+    clock.advance(1);
+    await waitFor(() => queue.getJob(id)?.status === "done");
+    expect(runs).toBe(1);
+  });
+
+  it("does not refund over a level synced while the job ran", async () => {
+    const clock = makeClock();
+    const holder: { queue?: JobQueue } = {};
+    const queue = await createQueue(
+      {
+        work: async () => {
+          holder.queue?.syncTier("small", { remainingTokens: 50, resetMs: 5000 });
+          return true;
+        },
+      },
+      clock.now
+    );
+    holder.queue = queue;
+    const id = await queue.enqueue({
+      kind: "work",
+      priority: "ask",
+      tier: "small",
+      key: "sync",
+      estTokens: 1000,
+      payload: {},
+    });
+    await waitFor(() => queue.getJob(id)?.status === "done");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(queue.stats().tiers.small.tokenBucket).toBe(50);
+  });
+
+  it("promotes a queued bootstrap job when the same key arrives as ask", async () => {
+    const root = await tempRoot();
+    roots.push(root);
+    const order: string[] = [];
+    const queue = new JobQueue({
+      root,
+      handlers: {
+        work: async (job) => {
+          order.push(job.key);
+          return true;
+        },
+      },
+      limits: defaultLimits,
+    });
+    queues.push(queue);
+    const add = (key: string, priority: "ask" | "update" | "bootstrap") =>
+      queue.enqueue({ kind: "work", priority, key, estTokens: 0, payload: {} });
+
+    await add("first", "update");
+    const target = await add("target", "bootstrap");
+    const enqueuedAt = queue.getJob(target)?.enqueuedAt;
+    expect(await add("target", "ask")).toBe(target);
+    expect(await add("target", "bootstrap")).toBe(target);
+
+    expect(queue.getJob(target)).toMatchObject({ priority: "ask", enqueuedAt });
+    await queue.start();
+    await waitFor(() => order.length === 2);
+    expect(order).toEqual(["target", "first"]);
+  });
+
+  it("leaves the priority of a running job alone", async () => {
+    const releases: Array<() => void> = [];
+    const queue = await createQueue({
+      work: () => new Promise<void>((resolve) => releases.push(resolve)),
+    });
+    const input = { kind: "work", key: "busy", estTokens: 0, payload: {} };
+    const id = await queue.enqueue({ ...input, priority: "bootstrap" });
+    await waitFor(() => releases.length === 1);
+
+    expect(await queue.enqueue({ ...input, priority: "ask" })).toBe(id);
+    expect(queue.getJob(id)?.priority).toBe("bootstrap");
+    releases[0]();
+    await waitFor(() => queue.getJob(id)?.status === "done");
   });
 
   it("honours RetryableError and max attempts", async () => {

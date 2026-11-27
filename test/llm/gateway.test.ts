@@ -177,6 +177,82 @@ describe("LlmGateway", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  const logLines = async (root: string) =>
+    (await readLog(root))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+
+  it("logs a 429 then a success as retry and ok", async () => {
+    const { root, gateway } = await setup();
+    fetchMock
+      .mockResolvedValueOnce(reply("slow down", 429, { "retry-after": "0" }))
+      .mockResolvedValueOnce(reply('{"answer": 4}'));
+
+    await gateway.ask(input());
+
+    const lines = await logLines(root);
+    expect(lines.map((line) => line.outcome)).toEqual(["retry", "ok"]);
+    expect(lines[0]).toMatchObject({ promptTokens: 0, completionTokens: 0 });
+    expect(lines[1]).toMatchObject({ promptTokens: 11, completionTokens: 7 });
+    for (const line of lines) {
+      LlmCallLog.parse(line);
+    }
+  });
+
+  it("logs schema and fatal attempts, with usage when present", async () => {
+    const { root, gateway } = await setup();
+    fetchMock.mockImplementation(async () => reply("nope"));
+    await expect(gateway.ask(input())).rejects.toThrow("schema");
+    fetchMock.mockImplementation(async () =>
+      reply(JSON.stringify({ usage: { prompt_tokens: 5 } }), 400)
+    );
+    await expect(gateway.ask(input({ user: "other" }))).rejects.toThrow("400");
+
+    const lines = await logLines(root);
+    expect(lines.map((line) => line.outcome)).toEqual(["schema", "schema", "fatal"]);
+    expect(lines[2]).toMatchObject({ promptTokens: 5, completionTokens: 0 });
+  });
+
+  it("syncs the tier buckets after a 429 and after a success", async () => {
+    const { queue, gateway } = await setup();
+    const sync = vi.spyOn(queue, "syncTier");
+    const headers = {
+      "x-ratelimit-remaining-tokens": "900000",
+      "x-ratelimit-remaining-requests": "40",
+      "x-ratelimit-reset-tokens": "0ms",
+    };
+    fetchMock
+      .mockResolvedValueOnce(reply("slow down", 429, { ...headers, "retry-after": "0" }))
+      .mockResolvedValueOnce(reply('{"answer": 4}', 200, headers));
+
+    await gateway.ask(input());
+
+    const expected = { remainingTokens: 900_000, remainingRequests: 40, resetMs: 0 };
+    expect(sync.mock.calls).toEqual([
+      ["small", expected],
+      ["small", expected],
+    ]);
+  });
+
+  it("drops an llm job left in the journal by an earlier process", async () => {
+    const first = await setup({ start: false });
+    void first.gateway.ask(input());
+    await vi.waitFor(async () =>
+      expect(await fs.readFile(first.queue.journalPath, "utf8")).toContain('"llm"')
+    );
+    const handlers: Record<string, Handler> = {};
+    const tier = { tpm: 1000, rpm: 10, maxInFlight: 1 };
+    const queue = new JobQueue({ root: first.root, handlers, limits: { small: tier, deep: tier } });
+    queues.push(queue);
+    handlers.llm = new LlmGateway({ root: first.root, queue }).handler;
+    await queue.start();
+
+    expect(queue.listDeadAndFailed()).toMatchObject([{ error: "orphaned after restart" }]);
+    expect(queue.stats().tiers.small.breaker).toBe("closed");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("fails on 401 without leaking the key", async () => {
     const { queue, gateway } = await setup();
     fetchMock.mockImplementation(async () => reply(`bad key ${KEY}`, 401));
