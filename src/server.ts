@@ -3,9 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import { z } from "zod";
+import { LlmTier } from "./contracts/types.js";
 import { buildFacts } from "./facts/build-facts.js";
+import { LlmGateway } from "./llm/gateway.js";
 import { JobQueue } from "./queue/queue.js";
-import { RetryableError, type Job } from "./queue/types.js";
+import { RetryableError, type Handler, type Job } from "./queue/types.js";
+
+const PingBody = z.object({ tier: LlmTier.default("small") });
 
 const ScanBody = z.object({
   repoRoot: z.string().min(1),
@@ -20,33 +24,55 @@ const limits = {
   deep: { tpm: 250_000, rpm: 1000, maxInFlight: 2 },
 } as const;
 
-const queue = new JobQueue({
-  root: process.cwd(),
-  handlers: {
-    echo: async (job, ctx) => {
-      const payload = job.payload as { ms?: number; fail?: boolean; value?: unknown };
-      const ms = payload.ms ?? 0;
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, ms);
-        ctx.signal.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            reject(new Error("AbortError"));
-          },
-          { once: true }
-        );
-      });
-      if (payload.fail) {
-        throw new RetryableError("demo failure");
-      }
-      return payload.value ?? { ok: true, id: job.id };
-    },
+const handlers: Record<string, Handler> = {
+  echo: async (job, ctx) => {
+    const payload = job.payload as { ms?: number; fail?: boolean; value?: unknown };
+    const ms = payload.ms ?? 0;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, ms);
+      ctx.signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(new Error("AbortError"));
+        },
+        { once: true }
+      );
+    });
+    if (payload.fail) {
+      throw new RetryableError("demo failure");
+    }
+    return payload.value ?? { ok: true, id: job.id };
   },
-  limits,
-});
+};
+
+const queue = new JobQueue({ root: process.cwd(), handlers, limits });
+
+const llm = new LlmGateway({ root: process.cwd(), queue });
+handlers.llm = llm.handler;
 
 void queue.start();
+
+app.post("/llm/ping", async (req, res) => {
+  const parsed = PingBody.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid body", details: parsed.error.flatten() });
+  }
+  try {
+    const result = await llm.ask({
+      tier: parsed.data.tier,
+      priority: "ask",
+      schema: z.object({ ok: z.boolean(), model: z.string() }),
+      schemaName: "llm-ping",
+      system: "",
+      user: 'Return {"ok": true, "model": "<your model id>"}',
+    });
+    return res.json(result);
+  } catch (err) {
+    // Gateway error messages are already redacted.
+    return res.status(503).json({ error: err instanceof Error ? err.message : "LLM call failed" });
+  }
+});
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true, name: "gatekeeper", version: "0.4.0" });
