@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:shop-api": "vitest run test/fixtures/shop-api-oracle.test.ts"
   },
   "keywords": [],
   "author": "",

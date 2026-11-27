@@ -1,0 +1,572 @@
+{
+  "files": [
+    "package.json",
+    "src/app.js",
+    "src/config/db.js",
+    "src/config/index.js",
+    "src/middleware/auth.middleware.js",
+    "src/middleware/error.middleware.js",
+    "src/modules/auth/auth.controller.js",
+    "src/modules/auth/auth.routes.js",
+    "src/modules/auth/auth.service.js",
+    "src/modules/auth/user.model.js",
+    "src/modules/chat/chat.service.js",
+    "src/modules/chat/chat.socket.js",
+    "src/modules/chat/llm.client.js",
+    "src/modules/chat/message.model.js",
+    "src/modules/notify/email.service.js",
+    "src/modules/orders/order.controller.js",
+    "src/modules/orders/order.model.js",
+    "src/modules/orders/order.routes.js",
+    "src/modules/orders/order.service.js",
+    "src/modules/payment/payment.controller.js",
+    "src/modules/payment/payment.model.js",
+    "src/modules/payment/payment.routes.js",
+    "src/modules/payment/payment.service.js",
+    "src/modules/payment/stripe.client.js",
+    "src/modules/payment/webhook.controller.js",
+    "src/server.js",
+    "src/shared/errors.js",
+    "src/shared/logger.js",
+    "src/shared/redis.js"
+  ],
+  "subsystems": {
+    "auth": [
+      "src/modules/auth/**"
+    ],
+    "payment": [
+      "src/modules/payment/**"
+    ],
+    "orders": [
+      "src/modules/orders/**"
+    ],
+    "chat": [
+      "src/modules/chat/**"
+    ],
+    "notify": [
+      "src/modules/notify/**"
+    ],
+    "shared": [
+      "src/shared/**",
+      "src/middleware/**",
+      "src/config/**",
+      "src/app.js",
+      "src/server.js"
+    ]
+  },
+  "internalEdges": [
+    {
+      "from": "src/app.js",
+      "to": "src/modules/auth/auth.routes.js",
+      "line": 4
+    },
+    {
+      "from": "src/app.js",
+      "to": "src/modules/payment/payment.routes.js",
+      "line": 5
+    },
+    {
+      "from": "src/app.js",
+      "to": "src/modules/orders/order.routes.js",
+      "line": 6
+    },
+    {
+      "from": "src/app.js",
+      "to": "src/middleware/error.middleware.js",
+      "line": 7
+    },
+    {
+      "from": "src/app.js",
+      "to": "src/shared/logger.js",
+      "line": 8
+    },
+    {
+      "from": "src/config/db.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/config/db.js",
+      "to": "src/shared/logger.js",
+      "line": 5
+    },
+    {
+      "from": "src/middleware/auth.middleware.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/middleware/auth.middleware.js",
+      "to": "src/shared/errors.js",
+      "line": 5
+    },
+    {
+      "from": "src/middleware/auth.middleware.js",
+      "to": "src/modules/auth/auth.service.js",
+      "line": 6
+    },
+    {
+      "from": "src/middleware/error.middleware.js",
+      "to": "src/shared/logger.js",
+      "line": 3
+    },
+    {
+      "from": "src/middleware/error.middleware.js",
+      "to": "src/shared/errors.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/auth/auth.controller.js",
+      "to": "src/modules/auth/auth.service.js",
+      "line": 3
+    },
+    {
+      "from": "src/modules/auth/auth.routes.js",
+      "to": "src/modules/auth/auth.controller.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/auth/auth.routes.js",
+      "to": "src/middleware/auth.middleware.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/auth/auth.service.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/auth/auth.service.js",
+      "to": "src/modules/auth/user.model.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/auth/auth.service.js",
+      "to": "src/shared/errors.js",
+      "line": 6
+    },
+    {
+      "from": "src/modules/auth/auth.service.js",
+      "to": "src/modules/notify/email.service.js",
+      "line": 7
+    },
+    {
+      "from": "src/modules/chat/chat.service.js",
+      "to": "src/modules/auth/user.model.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/chat/chat.service.js",
+      "to": "src/modules/chat/message.model.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/chat/chat.service.js",
+      "to": "src/modules/chat/llm.client.js",
+      "line": 6
+    },
+    {
+      "from": "src/modules/chat/chat.service.js",
+      "to": "src/shared/errors.js",
+      "line": 7
+    },
+    {
+      "from": "src/modules/chat/chat.service.js",
+      "to": "src/shared/logger.js",
+      "line": 8
+    },
+    {
+      "from": "src/modules/chat/chat.socket.js",
+      "to": "src/config/index.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/chat/chat.socket.js",
+      "to": "src/modules/chat/chat.service.js",
+      "line": 6
+    },
+    {
+      "from": "src/modules/chat/chat.socket.js",
+      "to": "src/shared/logger.js",
+      "line": 7
+    },
+    {
+      "from": "src/modules/chat/llm.client.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/chat/llm.client.js",
+      "to": "src/shared/logger.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/notify/email.service.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/notify/email.service.js",
+      "to": "src/shared/logger.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/orders/order.controller.js",
+      "to": "src/modules/orders/order.service.js",
+      "line": 3
+    },
+    {
+      "from": "src/modules/orders/order.controller.js",
+      "to": "src/modules/payment/payment.model.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/orders/order.routes.js",
+      "to": "src/modules/orders/order.controller.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/orders/order.routes.js",
+      "to": "src/middleware/auth.middleware.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/orders/order.service.js",
+      "to": "src/modules/payment/payment.service.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/orders/order.service.js",
+      "to": "src/modules/orders/order.model.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/orders/order.service.js",
+      "to": "src/shared/errors.js",
+      "line": 6
+    },
+    {
+      "from": "src/modules/orders/order.service.js",
+      "to": "src/shared/logger.js",
+      "line": 7
+    },
+    {
+      "from": "src/modules/payment/payment.controller.js",
+      "to": "src/modules/payment/payment.service.js",
+      "line": 3
+    },
+    {
+      "from": "src/modules/payment/payment.routes.js",
+      "to": "src/modules/payment/payment.controller.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/payment/payment.routes.js",
+      "to": "src/modules/payment/webhook.controller.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/payment/payment.routes.js",
+      "to": "src/middleware/auth.middleware.js",
+      "line": 6
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/modules/orders/order.service.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/modules/payment/payment.model.js",
+      "line": 6
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/modules/payment/stripe.client.js",
+      "line": 11
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/shared/errors.js",
+      "line": 12
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/shared/logger.js",
+      "line": 13
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/modules/notify/email.service.js",
+      "line": 14
+    },
+    {
+      "from": "src/modules/payment/payment.service.js",
+      "to": "src/shared/redis.js",
+      "line": 15
+    },
+    {
+      "from": "src/modules/payment/stripe.client.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/payment/stripe.client.js",
+      "to": "src/shared/logger.js",
+      "line": 5
+    },
+    {
+      "from": "src/modules/payment/webhook.controller.js",
+      "to": "src/modules/payment/payment.service.js",
+      "line": 3
+    },
+    {
+      "from": "src/modules/payment/webhook.controller.js",
+      "to": "src/modules/payment/stripe.client.js",
+      "line": 4
+    },
+    {
+      "from": "src/modules/payment/webhook.controller.js",
+      "to": "src/shared/logger.js",
+      "line": 5
+    },
+    {
+      "from": "src/server.js",
+      "to": "src/app.js",
+      "line": 4
+    },
+    {
+      "from": "src/server.js",
+      "to": "src/config/index.js",
+      "line": 5
+    },
+    {
+      "from": "src/server.js",
+      "to": "src/config/db.js",
+      "line": 6
+    },
+    {
+      "from": "src/server.js",
+      "to": "src/modules/chat/chat.socket.js",
+      "line": 7
+    },
+    {
+      "from": "src/server.js",
+      "to": "src/shared/logger.js",
+      "line": 8
+    },
+    {
+      "from": "src/shared/errors.js",
+      "to": "src/modules/payment/payment.service.js",
+      "line": 4
+    },
+    {
+      "from": "src/shared/logger.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/shared/redis.js",
+      "to": "src/config/index.js",
+      "line": 4
+    },
+    {
+      "from": "src/shared/redis.js",
+      "to": "src/shared/logger.js",
+      "line": 5
+    }
+  ],
+  "routes": [
+    {
+      "file": "src/modules/auth/auth.routes.js",
+      "method": "POST",
+      "path": "/api/auth/login",
+      "line": 10
+    },
+    {
+      "file": "src/modules/auth/auth.routes.js",
+      "method": "GET",
+      "path": "/api/auth/me",
+      "line": 11
+    },
+    {
+      "file": "src/modules/auth/auth.routes.js",
+      "method": "POST",
+      "path": "/api/auth/register",
+      "line": 9
+    },
+    {
+      "file": "src/modules/orders/order.routes.js",
+      "method": "GET",
+      "path": "/api/orders/",
+      "line": 11
+    },
+    {
+      "file": "src/modules/orders/order.routes.js",
+      "method": "POST",
+      "path": "/api/orders/",
+      "line": 12
+    },
+    {
+      "file": "src/modules/orders/order.routes.js",
+      "method": "GET",
+      "path": "/api/orders/:orderId",
+      "line": 13
+    },
+    {
+      "file": "src/modules/orders/order.routes.js",
+      "method": "GET",
+      "path": "/api/orders/:orderId/payment-status",
+      "line": 15
+    },
+    {
+      "file": "src/modules/orders/order.routes.js",
+      "method": "POST",
+      "path": "/api/orders/:orderId/submit",
+      "line": 14
+    },
+    {
+      "file": "src/modules/payment/payment.routes.js",
+      "method": "GET",
+      "path": "/api/payments/",
+      "line": 10
+    },
+    {
+      "file": "src/modules/payment/payment.routes.js",
+      "method": "POST",
+      "path": "/api/payments/:paymentId/capture",
+      "line": 12
+    },
+    {
+      "file": "src/modules/payment/payment.routes.js",
+      "method": "POST",
+      "path": "/api/payments/:paymentId/refund",
+      "line": 13
+    },
+    {
+      "file": "src/modules/payment/payment.routes.js",
+      "method": "POST",
+      "path": "/api/payments/intents",
+      "line": 11
+    },
+    {
+      "file": "src/modules/payment/payment.routes.js",
+      "method": "POST",
+      "path": "/api/payments/webhooks/stripe",
+      "line": 14
+    },
+    {
+      "file": "src/app.js",
+      "method": "GET",
+      "path": "/health",
+      "line": 17
+    }
+  ],
+  "externals": {
+    "src/app.js": [
+      "Express"
+    ],
+    "src/config/db.js": [
+      "MongoDB"
+    ],
+    "src/middleware/auth.middleware.js": [
+      "JWT"
+    ],
+    "src/modules/auth/auth.routes.js": [
+      "Express"
+    ],
+    "src/modules/auth/auth.service.js": [
+      "JWT"
+    ],
+    "src/modules/auth/user.model.js": [
+      "MongoDB",
+      "bcrypt"
+    ],
+    "src/modules/chat/chat.socket.js": [
+      "JWT",
+      "Socket.IO"
+    ],
+    "src/modules/chat/llm.client.js": [
+      "OpenAI"
+    ],
+    "src/modules/chat/message.model.js": [
+      "MongoDB"
+    ],
+    "src/modules/notify/email.service.js": [
+      "Nodemailer"
+    ],
+    "src/modules/orders/order.model.js": [
+      "MongoDB"
+    ],
+    "src/modules/orders/order.routes.js": [
+      "Express"
+    ],
+    "src/modules/payment/payment.model.js": [
+      "MongoDB"
+    ],
+    "src/modules/payment/payment.routes.js": [
+      "Express"
+    ],
+    "src/modules/payment/stripe.client.js": [
+      "Stripe"
+    ],
+    "src/server.js": [
+      "Node"
+    ],
+    "src/shared/logger.js": [
+      "Winston"
+    ],
+    "src/shared/redis.js": [
+      "Redis"
+    ]
+  },
+  "planted": [
+    {
+      "id": "P1",
+      "rule": "forbidden-dep",
+      "file": "src/modules/orders/order.controller.js",
+      "line": 4,
+      "target": "src/modules/payment/payment.model.js"
+    },
+    {
+      "id": "P2",
+      "rule": "cycle",
+      "file": "src/modules/orders/order.service.js",
+      "line": 3,
+      "target": "src/modules/payment/payment.service.js"
+    },
+    {
+      "id": "P2",
+      "rule": "cycle",
+      "file": "src/modules/payment/payment.service.js",
+      "line": 4,
+      "target": "src/modules/orders/order.service.js"
+    },
+    {
+      "id": "P3",
+      "rule": "cross-internal",
+      "file": "src/modules/chat/chat.service.js",
+      "line": 3,
+      "target": "src/modules/auth/user.model.js"
+    },
+    {
+      "id": "P4",
+      "rule": "forbidden-dep",
+      "file": "src/shared/errors.js",
+      "line": 3,
+      "target": "src/modules/payment/payment.service.js"
+    },
+    {
+      "id": "P5",
+      "rule": "oversized",
+      "file": "src/modules/payment/payment.service.js",
+      "line": 3
+    },
+    {
+      "id": "P6",
+      "rule": "n-plus-one",
+      "file": "src/modules/orders/order.service.js",
+      "line": 82
+    }
+  ]
+}
