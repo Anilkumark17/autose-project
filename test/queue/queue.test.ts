@@ -150,7 +150,10 @@ describe("JobQueue", () => {
   });
 
   it("deduplicates by key", async () => {
-    const queue = await createQueue({ once: async () => true });
+    const root = await tempRoot();
+    roots.push(root);
+    const queue = new JobQueue({ root, handlers: { once: async () => true }, limits: defaultLimits });
+    queues.push(queue);
     const a = await queue.enqueue({
       kind: "once",
       priority: "update",
@@ -166,6 +169,8 @@ describe("JobQueue", () => {
       payload: {},
     });
     expect(a).toBe(b);
+    await queue.start();
+    await queue.stop();
   });
 
   it("supersedes queued jobs with the same coalesceKey", async () => {

@@ -1,7 +1,16 @@
 import "dotenv/config";
+import fs from "node:fs";
+import path from "node:path";
 import express from "express";
+import { z } from "zod";
+import { buildFacts } from "./facts/build-facts.js";
 import { JobQueue } from "./queue/queue.js";
 import { RetryableError, type Job } from "./queue/types.js";
+
+const ScanBody = z.object({
+  repoRoot: z.string().min(1),
+  files: z.array(z.string()).optional(),
+});
 
 const app = express();
 app.use(express.json({ limit: "1mb" }));
@@ -41,6 +50,29 @@ void queue.start();
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true, name: "gatekeeper", version: "0.4.0" });
+});
+
+app.post("/scan", async (req, res) => {
+  const parsed = ScanBody.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Invalid body", details: parsed.error.flatten() });
+  }
+  const root = path.resolve(parsed.data.repoRoot);
+  if (!fs.existsSync(root)) {
+    return res.status(400).json({ error: "repoRoot does not exist", repoRoot: parsed.data.repoRoot });
+  }
+  try {
+    const result = await buildFacts(root, { files: parsed.data.files });
+    const summaryOnly = req.query.summary === "1" || req.query.summary === "true";
+    if (summaryOnly) {
+      return res.json({ stats: result.stats });
+    }
+    return res.json(result);
+  } catch (err) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : "scan failed",
+    });
+  }
 });
 
 app.get("/queue", (_req, res) => {

@@ -1,0 +1,157 @@
+import fs from "node:fs";
+import path from "node:path";
+import fg from "fast-glob";
+
+export interface TsConfigInfo {
+  dir: string;
+  baseUrl: string;
+  paths: Record<string, string[]>;
+}
+
+export interface WorkspaceInfo {
+  packages: Map<string, string>;
+  tsconfigs: TsConfigInfo[];
+}
+
+const TSCONFIG_IGNORE = [
+  "**/node_modules/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/.next/**",
+  "**/coverage/**",
+  "**/out/**",
+  "**/.turbo/**",
+];
+
+function toPosix(p: string): string {
+  return p.split(path.sep).join("/");
+}
+
+function stripJsonc(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/(^|[^:])\/\/.*$/gm, "$1")
+    .replace(/,(\s*[}\]])/g, "$1");
+}
+
+function parseJsonFile(abs: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(stripJsonc(fs.readFileSync(abs, "utf8"))) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function mergeCompilerOptions(base: Record<string, unknown>, next: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...base, ...next };
+  if (base.paths || next.paths) {
+    merged.paths = { ...(base.paths as object), ...(next.paths as object) };
+  }
+  return merged;
+}
+
+function loadTsConfigChain(abs: string, seen = new Set<string>()): { baseUrl: string; paths: Record<string, string[]> } {
+  if (seen.has(abs)) {
+    return { baseUrl: ".", paths: {} };
+  }
+  seen.add(abs);
+  const raw = parseJsonFile(abs);
+  if (!raw) {
+    return { baseUrl: ".", paths: {} };
+  }
+  let compiler: Record<string, unknown> = (raw.compilerOptions as Record<string, unknown>) ?? {};
+  const extendsVal = raw.extends;
+  if (typeof extendsVal === "string" && !extendsVal.includes("node_modules")) {
+    const parent = path.resolve(path.dirname(abs), extendsVal);
+    const parentAbs = fs.existsSync(parent) ? parent : `${parent}.json`;
+    if (fs.existsSync(parentAbs)) {
+      const inherited = loadTsConfigChain(parentAbs, seen);
+      compiler = mergeCompilerOptions(
+        { baseUrl: inherited.baseUrl, paths: inherited.paths },
+        compiler
+      );
+    }
+  }
+  const baseUrl = typeof compiler.baseUrl === "string" ? compiler.baseUrl : ".";
+  const paths =
+    compiler.paths && typeof compiler.paths === "object"
+      ? (compiler.paths as Record<string, string[]>)
+      : {};
+  return { baseUrl, paths };
+}
+
+function addPackage(map: Map<string, string>, absDir: string, repoRoot: string): void {
+  const pkg = parseJsonFile(path.join(absDir, "package.json"));
+  if (pkg && typeof pkg.name === "string") {
+    map.set(pkg.name, toPosix(path.relative(repoRoot, absDir)));
+  }
+}
+
+function expandWorkspaceGlobs(repoRoot: string, patterns: string[]): string[] {
+  const dirs: string[] = [];
+  for (const pattern of patterns) {
+    const matches = fg.sync(pattern, {
+      cwd: repoRoot,
+      absolute: true,
+      onlyDirectories: true,
+      suppressErrors: true,
+      ignore: TSCONFIG_IGNORE,
+    });
+    dirs.push(...matches);
+  }
+  if (!dirs.length) {
+    const direct = patterns.map((p) => path.join(repoRoot, p.replace(/\*$/, "")));
+    for (const d of direct) {
+      if (fs.existsSync(d) && fs.statSync(d).isDirectory()) {
+        dirs.push(d);
+      }
+    }
+  }
+  return dirs;
+}
+
+export function loadWorkspace(repoRoot: string): WorkspaceInfo {
+  const packages = new Map<string, string>();
+
+  const rootPkg = parseJsonFile(path.join(repoRoot, "package.json"));
+  if (rootPkg) {
+    addPackage(packages, repoRoot, repoRoot);
+    const workspaces = rootPkg.workspaces;
+    if (Array.isArray(workspaces)) {
+      for (const dir of expandWorkspaceGlobs(repoRoot, workspaces as string[])) {
+        addPackage(packages, dir, repoRoot);
+      }
+    } else if (workspaces && typeof workspaces === "object" && Array.isArray((workspaces as { packages?: string[] }).packages)) {
+      for (const dir of expandWorkspaceGlobs(repoRoot, (workspaces as { packages: string[] }).packages)) {
+        addPackage(packages, dir, repoRoot);
+      }
+    }
+  }
+
+  const pnpmPath = path.join(repoRoot, "pnpm-workspace.yaml");
+  if (fs.existsSync(pnpmPath)) {
+    const text = fs.readFileSync(pnpmPath, "utf8");
+    const globs = [...text.matchAll(/^\s*-\s*['"]?([^'"\n]+)['"]?\s*$/gm)].map((m) => m[1].trim());
+    for (const dir of expandWorkspaceGlobs(repoRoot, globs)) {
+      addPackage(packages, dir, repoRoot);
+    }
+  }
+
+  const tsconfigFiles = fg.sync("**/tsconfig.json", {
+    cwd: repoRoot,
+    absolute: true,
+    ignore: TSCONFIG_IGNORE,
+  });
+
+  const tsconfigs: TsConfigInfo[] = [];
+  for (const abs of tsconfigFiles) {
+    const chain = loadTsConfigChain(abs);
+    tsconfigs.push({
+      dir: toPosix(path.dirname(path.relative(repoRoot, abs)) || "."),
+      baseUrl: chain.baseUrl,
+      paths: chain.paths,
+    });
+  }
+
+  return { packages, tsconfigs };
+}
