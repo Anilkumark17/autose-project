@@ -87,6 +87,20 @@ function retryAfterMs(headers: Headers): number | undefined {
   return reset ? parseDurationMs(reset) : undefined;
 }
 
+/** Set once the provider rejects the parameter; it is then left out for the whole process. */
+let reasoningRejected = false;
+
+/** callChat receives a model, not a tier. If both tiers share a model, the small effort applies. */
+function reasoningEffort(model: string, config: LlmConfig): string | undefined {
+  if (reasoningRejected) {
+    return undefined;
+  }
+  if (model === config.models.small) {
+    return config.reasoning.small;
+  }
+  return model === config.models.deep ? config.reasoning.deep : undefined;
+}
+
 export async function callChat(
   input: CallChatInput,
   config: LlmConfig = loadConfig()
@@ -98,6 +112,8 @@ export async function callChat(
 
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+
+  const effort = reasoningEffort(input.model, config);
 
   let response: Response;
   let body: string;
@@ -111,6 +127,7 @@ export async function callChat(
         max_tokens: input.maxTokens,
         temperature: input.temperature,
         response_format: { type: "json_object" },
+        reasoning_effort: effort,
       }),
       signal,
     });
@@ -123,6 +140,10 @@ export async function callChat(
   }
 
   const { status } = response;
+  if (status === 400 && effort !== undefined && body.includes("reasoning_effort")) {
+    reasoningRejected = true;
+    return callChat(input, config);
+  }
   const details = { usage: readUsage(body), headers: readRateLimit(response.headers) };
   if (status === 429) {
     throw withDetails(

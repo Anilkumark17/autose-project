@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { FileCard, Subsystem } from "../contracts/types.js";
 import type { LlmGateway } from "../llm/gateway.js";
+import type { Flag, ObservedDeps } from "./rules.js";
 
 /** The part of LlmGateway that bootstrap uses. */
 export type Gateway = Pick<LlmGateway, "ask">;
@@ -10,6 +11,10 @@ export type Gateway = Pick<LlmGateway, "ask">;
 export interface SubsystemMap {
   subsystems: Subsystem[];
   fileToSubsystem: Record<string, string>;
+  /** What the code imports now. */
+  observedDeps: ObservedDeps;
+  /** Observed dependencies that break rules R1 to R3. */
+  flagged: Flag[];
 }
 
 // These JSON files are a rebuildable working cache, not the user-facing documentation.

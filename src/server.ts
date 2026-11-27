@@ -5,6 +5,7 @@ import express from "express";
 import { z } from "zod";
 import { registerBootstrapRoutes } from "./bootstrap/routes.js";
 import { LlmTier } from "./contracts/types.js";
+import { registerDocsRoutes } from "./docs/routes.js";
 import { buildFacts } from "./facts/build-facts.js";
 import { LlmGateway } from "./llm/gateway.js";
 import { JobQueue } from "./queue/queue.js";
@@ -54,7 +55,8 @@ handlers.llm = llm.handler;
 
 void queue.start();
 
-registerBootstrapRoutes(app, llm);
+const runs = registerBootstrapRoutes(app, llm);
+registerDocsRoutes(app, llm, runs);
 
 app.post("/llm/ping", async (req, res) => {
   const parsed = PingBody.safeParse(req.body ?? {});

@@ -4,6 +4,9 @@ import { z } from "zod";
 import type { FileCard, FileFact, Subsystem } from "../contracts/types.js";
 import { collectRouteMountPrefixes } from "../facts/route-mounts.js";
 import { buildCandidates, limitCandidates, type Candidate } from "./candidates.js";
+import { proposeDependencies } from "./dependencies.js";
+import { findEntryFiles } from "./entry.js";
+import { APP_ID, SHARED_ID } from "./rules.js";
 import {
   compare,
   subsystemsPath,
@@ -15,6 +18,11 @@ import {
 
 const MAX_CARD_LINES = 40;
 const MAX_SUBSYSTEMS = 15;
+/** Candidates that become subsystems of their own, outside the model's merge. */
+const PINNED: Record<string, string | undefined> = {
+  [APP_ID]: "Application entry",
+  [SHARED_ID]: "Shared",
+};
 const MOUNT_FILE = /(^|\/)(app|server|index|main)\.[cm]?[jt]sx?$/;
 
 const NameSchema = z.object({ name: z.string().min(1), purpose: z.string().min(1).max(300) });
@@ -27,7 +35,7 @@ Return {"subsystems":[{"id":string,"name":string,"purpose":string,"candidateKeys
 Rules: at most ${MAX_SUBSYSTEMS} subsystems. "id" is unique kebab-case. "purpose" is at most 300 characters.
 Use every candidate key exactly once, copied unchanged. Keep distinct features separate.`;
 
-export function mergeSchema(keys: string[]) {
+export function mergeSchema(keys: string[], max = MAX_SUBSYSTEMS, reserved: string[] = []) {
   return z
     .object({
       subsystems: z
@@ -40,7 +48,7 @@ export function mergeSchema(keys: string[]) {
           })
         )
         .min(1)
-        .max(MAX_SUBSYSTEMS),
+        .max(max),
     })
     .superRefine(({ subsystems }, ctx) => {
       const problem = (label: string, list: string[]) => {
@@ -51,6 +59,7 @@ export function mergeSchema(keys: string[]) {
       const ids = subsystems.map((s) => s.id);
       const used = subsystems.flatMap((s) => s.candidateKeys);
       problem("Duplicate ids", ids.filter((id, i) => ids.indexOf(id) !== i));
+      problem("Reserved ids", ids.filter((id) => reserved.includes(id)));
       problem("Candidate keys used more than once", used.filter((k, i) => used.indexOf(k) !== i));
       problem("Unused candidate keys", keys.filter((k) => !used.includes(k)));
       problem("Unknown candidate keys", used.filter((k) => !keys.includes(k)));
@@ -141,7 +150,8 @@ export async function buildSubsystems(
   }
   options.onProgress?.("candidates", 0, 1);
   const mounts = await readMounts(repoRoot, facts);
-  const candidates = limitCandidates(facts, buildCandidates(facts, mounts));
+  const entries = await findEntryFiles(repoRoot, facts);
+  const candidates = limitCandidates(facts, buildCandidates(facts, mounts, entries));
   options.onCandidates?.(candidates.length);
   options.onProgress?.("candidates", 1, 1);
 
@@ -164,28 +174,52 @@ export async function buildSubsystems(
   });
 
   options.onProgress?.("merging", 0, 1);
-  const { value } = await gateway.ask({
-    tier: "deep",
-    priority: "bootstrap",
-    schema: mergeSchema(candidates.map((c) => c.key)),
-    schemaName: "subsystem-merge",
-    system: MERGE_SYSTEM,
-    user: candidates
-      .map((c, i) =>
-        JSON.stringify({
-          key: c.key,
-          name: names[i].name,
-          purpose: names[i].purpose,
-          files: c.files.length,
-          importsFrom: c.internalEdgesTo,
-        })
-      )
-      .join("\n"),
-    maxTokens: 4000,
+  const pinned = candidates.flatMap((c, i) => {
+    const fixedName = PINNED[c.key];
+    if (!fixedName) {
+      return [];
+    }
+    // "app" has a fixed name; the model writes both purposes.
+    const name = c.key === APP_ID ? fixedName : names[i].name;
+    return [{ id: c.key, name, purpose: names[i].purpose, candidateKeys: [c.key] }];
   });
+  const open = candidates.filter((c) => !PINNED[c.key]);
+  let grouped: typeof pinned = [];
+  if (open.length > 0) {
+    const max = MAX_SUBSYSTEMS - pinned.length;
+    const reserved = Object.keys(PINNED);
+    const { value } = await gateway.ask({
+      tier: "deep",
+      priority: "bootstrap",
+      schema: mergeSchema(
+        open.map((c) => c.key),
+        max,
+        reserved
+      ),
+      schemaName: "subsystem-merge",
+      system: `${MERGE_SYSTEM}\nReturn at most ${max} subsystems. Do not use the ids ${reserved.join(", ")}.`,
+      user: candidates
+        .flatMap((c, i) =>
+          PINNED[c.key]
+            ? []
+            : [
+                JSON.stringify({
+                  key: c.key,
+                  name: names[i].name,
+                  purpose: names[i].purpose,
+                  files: c.files.length,
+                  importsFrom: c.internalEdgesTo,
+                }),
+              ]
+        )
+        .join("\n"),
+      maxTokens: 4000,
+    });
+    grouped = value.subsystems;
+  }
 
   const candidateByKey = new Map(candidates.map((c) => [c.key, c]));
-  const merged = value.subsystems.map((s) => ({
+  const merged = [...pinned, ...grouped].map((s) => ({
     ...s,
     members: s.candidateKeys.map((key) => candidateByKey.get(key)!),
   }));
@@ -204,18 +238,7 @@ export async function buildSubsystems(
     throw new Error(`${unmapped.length} files are not mapped to a subsystem: ${unmapped[0]}`);
   }
 
-  const dependencies = new Map<string, Set<string>>();
-  for (const fact of facts) {
-    const from = owner.get(fact.path)!;
-    for (const { resolved } of fact.imports) {
-      const to = resolved ? owner.get(resolved) : undefined;
-      if (to && to !== from) {
-        dependencies.set(from, (dependencies.get(from) ?? new Set()).add(to));
-      }
-    }
-  }
-
-  const subsystems: Subsystem[] = merged
+  const drafts: Subsystem[] = merged
     .map((s) => ({
       id: s.id,
       name: s.name,
@@ -225,17 +248,25 @@ export async function buildSubsystems(
         allFiles
       ),
       externals: [...new Set(s.members.flatMap((c) => c.externals))].sort(compare),
-      allowedDeps: [...(dependencies.get(s.id) ?? [])].sort(compare),
+      allowedDeps: [],
       confirmed: false,
     }))
     .sort((a, b) => compare(a.id, b.id));
 
   const fileToSubsystem = Object.fromEntries(allFiles.map((f) => [f, owner.get(f)!]));
-  await writeJson(subsystemsPath(repoRoot), { version: 1, subsystems, fileToSubsystem });
+  const proposal = await proposeDependencies(drafts, facts, cards, fileToSubsystem, gateway);
+  const subsystems = drafts.map((s) => ({ ...s, allowedDeps: proposal.allowed[s.id] ?? [] }));
+  const map: SubsystemMap = {
+    subsystems,
+    fileToSubsystem,
+    observedDeps: proposal.observedDeps,
+    flagged: proposal.flagged,
+  };
+  await writeJson(subsystemsPath(repoRoot), { version: 1, ...map });
   await writeCards(
     repoRoot,
     cards.map((card) => ({ ...card, subsystem: fileToSubsystem[card.path] ?? "" }))
   );
   options.onProgress?.("merging", 1, 1);
-  return { subsystems, fileToSubsystem };
+  return map;
 }

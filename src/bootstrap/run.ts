@@ -4,7 +4,7 @@ import { makeCards } from "./cards.js";
 import type { Gateway } from "./store.js";
 import { buildSubsystems } from "./subsystems.js";
 
-export type Phase = "facts" | "cards" | "candidates" | "naming" | "merging" | "done" | "error";
+export type Phase = "facts" | "cards" | "candidates" | "naming" | "merging" | "writing" | "done" | "error";
 
 export interface PlanStats {
   files: number;

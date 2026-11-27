@@ -3,3 +3,4 @@ dist/
 .env
 .gatekeeper/
 bench/
+fixtures/cal.com/

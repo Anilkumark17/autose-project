@@ -1,4 +1,5 @@
 import type { FileFact } from "../contracts/types.js";
+import { APP_ID } from "./rules.js";
 import { compare } from "./store.js";
 
 const MAX_FILES = 400;
@@ -32,7 +33,7 @@ const GENERIC_NAMES = new Set([
 ]);
 const ENTRY_POINT = /^(src\/)?(app|server|main|index)\.[cm]?[jt]sx?$/;
 
-export type Signal = "feature-folder" | "route-mount" | "feature-key" | "cross-cutting" | "folder";
+export type Signal = "entry-point" | "feature-folder" | "route-mount" | "feature-key" | "cross-cutting" | "folder";
 
 export interface Candidate {
   key: string;
@@ -72,15 +73,23 @@ function featureKey(file: string): string {
   return file.split("/").at(-1)?.split(".")[0] ?? "";
 }
 
-function assign(facts: FileFact[], mounts: Map<string, string>): Map<string, Group> {
+function assign(
+  facts: FileFact[],
+  mounts: Map<string, string>,
+  entries: Set<string>
+): Map<string, Group> {
   const groups = new Map<string, Group>();
-  const add = (key: string, file: string, signal: Signal) => {
+  const add = (name: string, file: string, signal: Signal) => {
+    // The key "app" is reserved for entry points.
+    const key = name === APP_ID && signal !== "entry-point" ? "app-feature" : name;
     const group = groups.get(key) ?? { key, files: [], signals: new Set<Signal>() };
     group.files.push(file);
     group.signals.add(signal);
     groups.set(key, group);
   };
   const files = facts.map((f) => f.path).sort(compare);
+  // Entry points outrank every other signal.
+  files.filter((f) => entries.has(f)).forEach((f) => add(APP_ID, f, "entry-point"));
 
   // a) feature folders. A folder is named by its last segment unless two folders share it.
   const foldersByName = new Map<string, Set<string>>();
@@ -92,7 +101,7 @@ function assign(facts: FileFact[], mounts: Map<string, string>): Map<string, Gro
     }
   }
   let rest: string[] = [];
-  for (const file of files) {
+  for (const file of files.filter((f) => !entries.has(f))) {
     const folder = featureFolder(file);
     if (!folder) {
       rest.push(file);
@@ -201,12 +210,17 @@ export function describeGroups(facts: FileFact[], groups: Group[]): Candidate[] 
     .sort((a, b) => compare(a.key, b.key));
 }
 
-/** @param mounts mounted route file -> URL prefix, from app.use() calls */
+/**
+ * @param mounts mounted route file -> URL prefix, from app.use() calls
+ * @param entries application entry files, which form the "app" candidate
+ */
 export function buildCandidates(
   facts: FileFact[],
-  mounts: Map<string, string> = new Map()
+  mounts: Map<string, string> = new Map(),
+  entries: Set<string> = new Set()
 ): Candidate[] {
-  return describeGroups(facts, [...assign(facts, mounts).values()].flatMap(split));
+  const groups = [...assign(facts, mounts, entries).values()];
+  return describeGroups(facts, groups.flatMap(split));
 }
 
 /**

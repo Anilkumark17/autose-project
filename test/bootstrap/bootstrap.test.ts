@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCandidates, limitCandidates } from "../../src/bootstrap/candidates.js";
 import { makeCards } from "../../src/bootstrap/cards.js";
 import { runPlan } from "../../src/bootstrap/run.js";
-import { cardsPath, subsystemsPath, type Gateway } from "../../src/bootstrap/store.js";
+import { cardsPath, subsystemsPath } from "../../src/bootstrap/store.js";
 import { mergeSchema, minimalGlobs } from "../../src/bootstrap/subsystems.js";
 import { FileCard, Subsystem, type FileFact } from "../../src/contracts/types.js";
 import { buildFacts } from "../../src/facts/build-facts.js";
@@ -14,6 +14,7 @@ import { collectRouteMountPrefixes } from "../../src/facts/route-mounts.js";
 import { LlmGateway } from "../../src/llm/gateway.js";
 import { JobQueue } from "../../src/queue/queue.js";
 import type { Handler } from "../../src/queue/types.js";
+import { cardPaths, fakeGateway } from "../docs/fake-gateway.js";
 
 const fixture = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -47,48 +48,6 @@ async function copyFixture(): Promise<string> {
     filter: (source) => !source.includes(".gatekeeper"),
   });
   return dir;
-}
-
-function cardPaths(user: string): string[] {
-  return [...user.matchAll(/^=== FILE (.+)$/gm)].map((m) => m[1]);
-}
-
-/** Deterministic answers; naming returns the candidate key as the subsystem id. */
-function fakeGateway() {
-  const calls: string[] = [];
-  const gateway: Gateway = {
-    ask: async (input) => {
-      calls.push(input.schemaName);
-      let answer: unknown;
-      if (input.schemaName === "file-cards") {
-        answer = {
-          cards: cardPaths(input.user).map((p) => ({ path: p, purpose: `About ${p}`, role: "other" })),
-        };
-      } else if (input.schemaName === "subsystem-name") {
-        const key = /^candidate: (\S+)/.exec(input.user)![1];
-        answer = { name: key, purpose: `Owns ${key}` };
-      } else {
-        const keys = input.user.split("\n").map((line) => JSON.parse(line).key as string);
-        answer = {
-          subsystems: keys.map((key) => ({ id: key, name: key, purpose: key, candidateKeys: [key] })),
-        };
-      }
-      return {
-        value: input.schema.parse(answer),
-        cached: false,
-        log: {
-          tier: input.tier,
-          priority: input.priority,
-          inputHash: "fake",
-          cached: false,
-          promptTokens: 2,
-          completionTokens: 1,
-          ms: 0,
-        },
-      };
-    },
-  };
-  return { gateway, calls };
 }
 
 function fact(file: string, imports: string[] = []): FileFact {
@@ -224,9 +183,13 @@ describe("runPlan on shop-api", () => {
     }
     for (const [id, globs] of Object.entries(oracle.subsystems as Record<string, string[]>)) {
       const expected = facts.map((f) => f.path).filter((f) => globs.some((g) => matches(f, g)));
-      // The oracle does not list package.json; it belongs to the shared group.
+      // The oracle predates "app" and package.json: entries leave shared, package.json joins it.
       if (id === "shared") {
         expected.push("package.json");
+        for (const entry of ["src/app.js", "src/server.js"]) {
+          expect(saved.fileToSubsystem[entry]).toBe("app");
+          expected.splice(expected.indexOf(entry), 1);
+        }
       }
       const actual = Object.keys(saved.fileToSubsystem).filter(
         (f) => saved.fileToSubsystem[f] === id
@@ -243,8 +206,8 @@ describe("runPlan on shop-api", () => {
       files: facts.length,
       cards: facts.length,
       cardsCached: 0,
-      candidates: 6,
-      subsystems: 6,
+      candidates: 7,
+      subsystems: 7,
     });
     expect(stats.tokens).toBe(stats.llmCalls * 3);
   });
