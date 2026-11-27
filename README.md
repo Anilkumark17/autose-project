@@ -5,9 +5,36 @@ Local Express service for architecture analysis demos. Runs on `http://127.0.0.1
 ```bash
 pnpm install
 pnpm dev          # API + job queue
-pnpm test         # vitest (queue + fixtures)
+pnpm test         # vitest (queue + facts + fixtures)
 pnpm test:shop-api
+pnpm bench:scan bench/cal.com   # local perf bench (optional)
 ```
+
+## Facts scanner (`src/facts/`)
+
+Extracts per-file imports, routes, and externals into `FileFact` records (contract: `src/contracts/types.ts`).
+
+| Command | Purpose |
+|---------|---------|
+| `pnpm test` | Includes `test/facts/*` (shop-api parity + resolver unit tests) |
+| `pnpm bench:scan <repo>` | Prints scan `stats` JSON (phase timings + unresolved %) |
+| `POST /scan` | HTTP scan (`body.repoRoot`, optional `files`) |
+
+### Latency & accuracy (2026-11-27)
+
+**Target:** `bench/cal.com` (~4.5k source files).
+
+| | Before | After |
+|--|--------|-------|
+| Wall time | ~68 s | **~18.6 s** |
+| `unresolvedPct` | 0.229% | **0.055%** |
+| `workersUsed` | — | 11 (chunks of ~200 files) |
+
+Phase breakdown (ms): discover **3.9k**, workspace **1.6k**, parse **9.1k**, resolve **3.8k**, validate **&lt;10** (bench samples; tests use `validateAll: true`).
+
+Full numbers: [`results/scan-performance-report.md`](results/scan-performance-report.md), [`results/benchmark-calcom-before.json`](results/benchmark-calcom-before.json), [`results/benchmark-calcom-after.json`](results/benchmark-calcom-after.json).
+
+**Shop-api:** 23/23 tests pass; oracle file list, edges, routes, and externals unchanged (`unresolvedPct: 0` on the fixture).
 
 ## Shop API fixture (first analysis target)
 
@@ -59,7 +86,7 @@ pnpm test:shop-api
 | meets fixture shape checks | 29 files, 7 planted, payment.service ≥ 400 lines |
 | GK-PLANTED markers | Oracle line numbers match source comments |
 
-Full suite (`pnpm test`): **14 passed** (11 queue + 3 shop-api).
+Full suite (`pnpm test`): **23 passed** (11 queue + 9 facts + 3 shop-api oracle).
 
 Re-run after any change under `fixtures/shop-api/` or `make-expected.cjs`.
 

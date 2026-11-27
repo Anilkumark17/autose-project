@@ -8,8 +8,17 @@ export interface TsConfigInfo {
   paths: Record<string, string[]>;
 }
 
+export interface PackageMeta {
+  name: string;
+  dir: string;
+  main?: string;
+  types?: string;
+  exports: Record<string, string>;
+}
+
 export interface WorkspaceInfo {
   packages: Map<string, string>;
+  packageMeta: Map<string, PackageMeta>;
   tsconfigs: TsConfigInfo[];
 }
 
@@ -40,6 +49,41 @@ function parseJsonFile(abs: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function flattenExports(raw: Record<string, unknown> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object") {
+    return out;
+  }
+  for (const [key, val] of Object.entries(raw)) {
+    if (typeof val === "string") {
+      out[key] = val;
+    } else if (val && typeof val === "object") {
+      const def = (val as { default?: string; types?: string }).default;
+      const types = (val as { types?: string }).types;
+      if (typeof def === "string") {
+        out[key] = def;
+      } else if (typeof types === "string") {
+        out[key] = types;
+      }
+    }
+  }
+  return out;
+}
+
+function loadPackageMeta(absDir: string, repoRoot: string): PackageMeta | null {
+  const pkg = parseJsonFile(path.join(absDir, "package.json"));
+  if (!pkg || typeof pkg.name !== "string") {
+    return null;
+  }
+  return {
+    name: pkg.name,
+    dir: toPosix(path.relative(repoRoot, absDir)),
+    main: typeof pkg.main === "string" ? pkg.main : undefined,
+    types: typeof pkg.types === "string" ? pkg.types : undefined,
+    exports: flattenExports(pkg.exports as Record<string, unknown> | undefined),
+  };
 }
 
 function mergeCompilerOptions(base: Record<string, unknown>, next: Record<string, unknown>): Record<string, unknown> {
@@ -80,13 +124,6 @@ function loadTsConfigChain(abs: string, seen = new Set<string>()): { baseUrl: st
   return { baseUrl, paths };
 }
 
-function addPackage(map: Map<string, string>, absDir: string, repoRoot: string): void {
-  const pkg = parseJsonFile(path.join(absDir, "package.json"));
-  if (pkg && typeof pkg.name === "string") {
-    map.set(pkg.name, toPosix(path.relative(repoRoot, absDir)));
-  }
-}
-
 function expandWorkspaceGlobs(repoRoot: string, patterns: string[]): string[] {
   const dirs: string[] = [];
   for (const pattern of patterns) {
@@ -99,31 +136,38 @@ function expandWorkspaceGlobs(repoRoot: string, patterns: string[]): string[] {
     });
     dirs.push(...matches);
   }
-  if (!dirs.length) {
-    const direct = patterns.map((p) => path.join(repoRoot, p.replace(/\*$/, "")));
-    for (const d of direct) {
-      if (fs.existsSync(d) && fs.statSync(d).isDirectory()) {
-        dirs.push(d);
-      }
-    }
-  }
   return dirs;
+}
+
+function registerPackageDir(
+  packages: Map<string, string>,
+  packageMeta: Map<string, PackageMeta>,
+  absDir: string,
+  repoRoot: string
+): void {
+  const meta = loadPackageMeta(absDir, repoRoot);
+  if (!meta) {
+    return;
+  }
+  packages.set(meta.name, meta.dir);
+  packageMeta.set(meta.name, meta);
 }
 
 export function loadWorkspace(repoRoot: string): WorkspaceInfo {
   const packages = new Map<string, string>();
+  const packageMeta = new Map<string, PackageMeta>();
 
   const rootPkg = parseJsonFile(path.join(repoRoot, "package.json"));
   if (rootPkg) {
-    addPackage(packages, repoRoot, repoRoot);
+    registerPackageDir(packages, packageMeta, repoRoot, repoRoot);
     const workspaces = rootPkg.workspaces;
     if (Array.isArray(workspaces)) {
       for (const dir of expandWorkspaceGlobs(repoRoot, workspaces as string[])) {
-        addPackage(packages, dir, repoRoot);
+        registerPackageDir(packages, packageMeta, dir, repoRoot);
       }
     } else if (workspaces && typeof workspaces === "object" && Array.isArray((workspaces as { packages?: string[] }).packages)) {
       for (const dir of expandWorkspaceGlobs(repoRoot, (workspaces as { packages: string[] }).packages)) {
-        addPackage(packages, dir, repoRoot);
+        registerPackageDir(packages, packageMeta, dir, repoRoot);
       }
     }
   }
@@ -133,7 +177,7 @@ export function loadWorkspace(repoRoot: string): WorkspaceInfo {
     const text = fs.readFileSync(pnpmPath, "utf8");
     const globs = [...text.matchAll(/^\s*-\s*['"]?([^'"\n]+)['"]?\s*$/gm)].map((m) => m[1].trim());
     for (const dir of expandWorkspaceGlobs(repoRoot, globs)) {
-      addPackage(packages, dir, repoRoot);
+      registerPackageDir(packages, packageMeta, dir, repoRoot);
     }
   }
 
@@ -153,5 +197,5 @@ export function loadWorkspace(repoRoot: string): WorkspaceInfo {
     });
   }
 
-  return { packages, tsconfigs };
+  return { packages, packageMeta, tsconfigs };
 }

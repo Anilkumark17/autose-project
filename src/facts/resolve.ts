@@ -1,13 +1,13 @@
-import fs from "node:fs";
 import path from "node:path";
-import type { WorkspaceInfo } from "./workspace.js";
+import type { PackageMeta, WorkspaceInfo } from "./workspace.js";
 
 export interface ResolveResult {
   resolved: string | null;
   external: string | null;
 }
 
-const EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
+const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".d.ts", ".json", ".css", ".scss"];
+
 const BUILTINS = new Set([
   "assert",
   "buffer",
@@ -43,52 +43,69 @@ const BUILTINS = new Set([
   "zlib",
 ]);
 
-function toPosix(p: string): string {
-  return p.split(path.sep).join("/");
+function posixDirname(file: string): string {
+  const idx = file.lastIndexOf("/");
+  return idx <= 0 ? (idx === 0 ? "/" : "") : file.slice(0, idx);
 }
 
-function repoRel(repoRoot: string, abs: string): string {
-  return toPosix(path.relative(repoRoot, abs));
-}
-
-function isFile(abs: string): boolean {
-  try {
-    return fs.statSync(abs).isFile();
-  } catch {
-    return false;
+function posixJoin(...parts: string[]): string {
+  const joined = parts.filter(Boolean).join("/").replace(/\\/g, "/");
+  const chunks = joined.split("/");
+  const out: string[] = [];
+  for (const chunk of chunks) {
+    if (chunk === "" || chunk === ".") {
+      continue;
+    }
+    if (chunk === "..") {
+      out.pop();
+      continue;
+    }
+    out.push(chunk);
   }
+  return out.join("/") || ".";
 }
 
-function isDir(abs: string): boolean {
-  try {
-    return fs.statSync(abs).isDirectory();
-  } catch {
-    return false;
-  }
+function normalizePosix(p: string): string {
+  return posixJoin(...p.split("/"));
 }
 
-function tryResolveFile(absPath: string): string | null {
-  if (isFile(absPath)) {
-    return absPath;
-  }
-  for (const ext of EXTENSIONS) {
-    const withExt = absPath + ext;
-    if (isFile(withExt)) {
-      return withExt;
+function stripQuery(spec: string): string {
+  return spec.split("?")[0] ?? spec;
+}
+
+function hasExtension(filePath: string): boolean {
+  return RESOLVE_EXTENSIONS.some((ext) => filePath.endsWith(ext));
+}
+
+export function expandCandidates(basePath: string): string[] {
+  const out = new Set<string>();
+  const add = (p: string) => {
+    if (p) {
+      out.add(normalizePosix(p));
+    }
+  };
+  add(basePath);
+  if (!hasExtension(basePath)) {
+    for (const ext of RESOLVE_EXTENSIONS) {
+      add(basePath + ext);
+    }
+    for (const ext of RESOLVE_EXTENSIONS) {
+      add(posixJoin(basePath, `index${ext}`));
     }
   }
-  if (isDir(absPath)) {
-    for (const ext of EXTENSIONS) {
-      const index = path.join(absPath, `index${ext}`);
-      if (isFile(index)) {
-        return index;
-      }
+  const jsLike = basePath.match(/^(.*)\.(js|jsx|mjs|cjs)$/);
+  if (jsLike) {
+    const stem = jsLike[1];
+    for (const ext of [".ts", ".tsx", ".d.ts", ".js", ".jsx"]) {
+      add(stem + ext);
     }
   }
-  const base = absPath.replace(/\.(js|jsx|mjs|cjs)$/, "");
-  for (const ext of EXTENSIONS) {
-    const candidate = base + ext;
-    if (isFile(candidate)) {
+  return [...out];
+}
+
+function pickFromIndex(candidates: string[], fileIndex: Set<string>): string | null {
+  for (const candidate of candidates) {
+    if (fileIndex.has(candidate)) {
       return candidate;
     }
   }
@@ -96,13 +113,14 @@ function tryResolveFile(absPath: string): string | null {
 }
 
 function nearestTsconfig(fromFile: string, ws: WorkspaceInfo): (typeof ws.tsconfigs)[number] | null {
-  const parts = fromFile.split("/");
   let best: (typeof ws.tsconfigs)[number] | null = null;
   let bestDepth = -1;
   for (const ts of ws.tsconfigs) {
     const dir = ts.dir === "." ? "" : ts.dir;
-    if (dir && !fromFile.startsWith(`${dir}/`) && fromFile !== dir) {
-      continue;
+    if (dir) {
+      if (!fromFile.startsWith(`${dir}/`) && fromFile !== dir) {
+        continue;
+      }
     }
     const depth = dir.split("/").filter(Boolean).length;
     if (depth >= bestDepth) {
@@ -111,90 +129,6 @@ function nearestTsconfig(fromFile: string, ws: WorkspaceInfo): (typeof ws.tsconf
     }
   }
   return best;
-}
-
-function resolvePathAlias(spec: string, fromFile: string, ws: WorkspaceInfo, repoRoot: string): string | null {
-  const ts = nearestTsconfig(fromFile, ws);
-  if (!ts?.paths) {
-    return null;
-  }
-  for (const [key, targets] of Object.entries(ts.paths)) {
-    const pattern = key.replace(/\*/g, "(.+)");
-    const re = new RegExp(`^${pattern}$`);
-    const m = spec.match(re);
-    if (!m) {
-      continue;
-    }
-    const star = m[1] ?? "";
-    for (const target of targets) {
-      const mapped = target.replace(/\*/g, star);
-      const baseDir = path.join(repoRoot, ts.dir, ts.baseUrl);
-      const abs = path.resolve(baseDir, mapped);
-      const hit = tryResolveFile(abs);
-      if (hit) {
-        return repoRel(repoRoot, hit);
-      }
-    }
-  }
-  return null;
-}
-
-function readPackageEntry(dir: string): Record<string, unknown> | null {
-  try {
-    const text = fs.readFileSync(path.join(dir, "package.json"), "utf8");
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-function resolvePackageExport(pkgDir: string, subpath: string): string | null {
-  const pkg = readPackageEntry(pkgDir);
-  if (!pkg) {
-    return null;
-  }
-  const exports = pkg.exports as Record<string, unknown> | undefined;
-  if (exports && typeof exports === "object") {
-    const key = subpath ? `./${subpath}` : ".";
-    const mapped = exports[key];
-    if (typeof mapped === "string") {
-      return tryResolveFile(path.join(pkgDir, mapped));
-    }
-    if (mapped && typeof mapped === "object" && typeof (mapped as { default?: string }).default === "string") {
-      return tryResolveFile(path.join(pkgDir, (mapped as { default: string }).default));
-    }
-  }
-  const main = pkg.main;
-  if (!subpath && typeof main === "string") {
-    return tryResolveFile(path.join(pkgDir, main));
-  }
-  const types = pkg.types;
-  if (!subpath && typeof types === "string") {
-    return tryResolveFile(path.join(pkgDir, types));
-  }
-  if (subpath) {
-    const direct = tryResolveFile(path.join(pkgDir, subpath));
-    if (direct) {
-      return direct;
-    }
-    return tryResolveFile(path.join(pkgDir, "src", subpath));
-  }
-  const index = tryResolveFile(path.join(pkgDir, "index"));
-  return index;
-}
-
-function resolveWorkspace(spec: string, ws: WorkspaceInfo, repoRoot: string): string | null {
-  const parts = spec.split("/");
-  const scoped = spec.startsWith("@");
-  const pkgName = scoped ? `${parts[0]}/${parts[1]}` : parts[0];
-  const sub = scoped ? parts.slice(2).join("/") : parts.slice(1).join("/");
-  const pkgDirRel = ws.packages.get(pkgName);
-  if (!pkgDirRel) {
-    return null;
-  }
-  const pkgDir = path.join(repoRoot, pkgDirRel);
-  const hit = resolvePackageExport(pkgDir, sub);
-  return hit ? repoRel(repoRoot, hit) : null;
 }
 
 function barePackageName(spec: string): string {
@@ -206,56 +140,109 @@ function barePackageName(spec: string): string {
 }
 
 export class ImportResolver {
-  private readonly repoRoot: string;
   private readonly ws: WorkspaceInfo;
-  private readonly dirListings = new Map<string, string[]>();
+  private readonly fileIndex: Set<string>;
   private readonly memo = new Map<string, ResolveResult>();
 
-  constructor(repoRoot: string, ws: WorkspaceInfo) {
-    this.repoRoot = path.resolve(repoRoot);
+  constructor(ws: WorkspaceInfo, fileIndex: Set<string>) {
     this.ws = ws;
+    this.fileIndex = fileIndex;
   }
 
   resolveImport(fromFile: string, spec: string): ResolveResult {
-    const key = `${fromFile}::${spec}`;
+    const importerDir = posixDirname(fromFile);
+    const key = `${importerDir}::${spec}`;
     const hit = this.memo.get(key);
     if (hit) {
       return hit;
     }
-
-    const result = this.resolveImportInner(fromFile, spec);
+    const result = this.resolveImportInner(fromFile, stripQuery(spec));
     this.memo.set(key, result);
     return result;
   }
 
+  private resolveRelative(fromFile: string, spec: string): string | null {
+    const fromDir = posixDirname(fromFile);
+    const joined = normalizePosix(posixJoin(fromDir, spec));
+    return pickFromIndex(expandCandidates(joined), this.fileIndex);
+  }
+
+  private resolvePathAlias(spec: string, fromFile: string): string | null {
+    const ts = nearestTsconfig(fromFile, this.ws);
+    if (!ts?.paths) {
+      return null;
+    }
+    for (const [key, targets] of Object.entries(ts.paths)) {
+      const pattern = `^${key.replace(/\./g, "\\.").replace(/\*/g, "(.+)")}$`;
+      const m = spec.match(new RegExp(pattern));
+      if (!m) {
+        continue;
+      }
+      const star = m[1] ?? "";
+      for (const target of targets) {
+        const mapped = target.replace(/\*/g, star);
+        const base = normalizePosix(posixJoin(ts.dir === "." ? "" : ts.dir, ts.baseUrl, mapped));
+        const hit = pickFromIndex(expandCandidates(base), this.fileIndex);
+        if (hit) {
+          return hit;
+        }
+      }
+    }
+    return null;
+  }
+
+  private resolveWorkspace(spec: string): string | null {
+    const parts = spec.split("/");
+    const scoped = spec.startsWith("@");
+    const pkgName = scoped ? `${parts[0]}/${parts[1]}` : parts[0];
+    const sub = scoped ? parts.slice(2).join("/") : parts.slice(1).join("/");
+    const meta = this.ws.packageMeta.get(pkgName);
+    if (!meta) {
+      return null;
+    }
+    const exportKey = sub ? `./${sub}` : ".";
+    const mapped = meta.exports[exportKey];
+    const candidates: string[] = [];
+    if (mapped) {
+      candidates.push(...expandCandidates(normalizePosix(posixJoin(meta.dir, mapped))));
+    }
+    if (!sub && meta.main) {
+      candidates.push(...expandCandidates(normalizePosix(posixJoin(meta.dir, meta.main))));
+    }
+    if (!sub && meta.types) {
+      candidates.push(...expandCandidates(normalizePosix(posixJoin(meta.dir, meta.types))));
+    }
+    if (sub) {
+      candidates.push(
+        ...expandCandidates(normalizePosix(posixJoin(meta.dir, sub))),
+        ...expandCandidates(normalizePosix(posixJoin(meta.dir, "src", sub)))
+      );
+    }
+    candidates.push(...expandCandidates(normalizePosix(posixJoin(meta.dir, "index"))));
+    return pickFromIndex(candidates, this.fileIndex);
+  }
+
   private resolveImportInner(fromFile: string, spec: string): ResolveResult {
     if (spec.startsWith(".")) {
-      const fromDir = path.dirname(path.join(this.repoRoot, fromFile));
-      const abs = path.resolve(fromDir, spec);
-      const resolved = tryResolveFile(abs);
-      return {
-        resolved: resolved ? repoRel(this.repoRoot, resolved) : null,
-        external: null,
-      };
+      return { resolved: this.resolveRelative(fromFile, spec), external: null };
     }
 
-    const alias = resolvePathAlias(spec, fromFile, this.ws, this.repoRoot);
+    const alias = this.resolvePathAlias(spec, fromFile);
     if (alias) {
       return { resolved: alias, external: null };
     }
 
-    const workspace = resolveWorkspace(spec, this.ws, this.repoRoot);
+    const workspace = this.resolveWorkspace(spec);
     if (workspace) {
       return { resolved: workspace, external: null };
     }
 
-    const bare = barePackageName(spec);
     const builtinName = spec.replace(/^node:/, "").split("/")[0];
     if (BUILTINS.has(builtinName)) {
       return { resolved: null, external: `node:${builtinName}` };
     }
-    if (!spec.startsWith(".") && !spec.startsWith("/")) {
-      return { resolved: null, external: bare };
+    if (!spec.startsWith("/")) {
+      return { resolved: null, external: barePackageName(spec) };
     }
 
     return { resolved: null, external: null };

@@ -26,7 +26,7 @@ describe("buildFacts on fixtures/shop-api", () => {
   });
 
   it("matches expected internal edges, routes, and externals", async () => {
-    const { facts, stats } = await buildFacts(repoRoot);
+    const { facts, stats } = await buildFacts(repoRoot, { validateAll: true });
     expect(stats.unresolved).toBe(0);
     expect(stats.unresolvedPct).toBe(0);
 
@@ -36,7 +36,7 @@ describe("buildFacts on fixtures/shop-api", () => {
   });
 
   it("includes planted dependency edges at oracle lines", async () => {
-    const { facts } = await buildFacts(repoRoot);
+    const { facts } = await buildFacts(repoRoot, { validateAll: true });
     const edges = factsToInternalEdges(facts);
     const want = oracle.planted.filter((p) => p.target && p.id !== "P5" && p.id !== "P6");
     for (const p of want) {
@@ -50,7 +50,7 @@ describe("buildFacts on fixtures/shop-api", () => {
 
   it("honours files filter", async () => {
     const pick = ["src/app.js", "src/server.js"];
-    const { facts, stats } = await buildFacts(repoRoot, { files: pick });
+    const { facts, stats } = await buildFacts(repoRoot, { files: pick, validateAll: true });
     expect(stats.files).toBe(2);
     expect(facts.map((f) => f.path).sort()).toEqual(pick);
   });
